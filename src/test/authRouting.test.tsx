@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { MemoryRouter, Routes, Route } from "react-router-dom";
 import { AuthProvider } from "@/hooks/useAuth";
 import LoginPage from "@/pages/Login";
@@ -17,10 +17,13 @@ const mockState = vi.hoisted(() => ({
   roles: { data: [] as Array<{ role: string }> | null, error: null as { message: string } | null },
   application: null as Record<string, unknown> | null,
   adminMfaVerified: false,
+  authCallback: null as ((event: string, session: unknown) => void) | null,
+  requestAdminMfaCode: vi.fn(async () => ({ ok: true, email: "test@example.com" })),
 }));
 
-vi.mock("@/lib/adminMfa", () => ({
-  requestAdminMfaCode: async () => ({ ok: true, email: "test@example.com" }),
+vi.mock("@/lib/adminMfa", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/adminMfa")>()),
+  requestAdminMfaCode: mockState.requestAdminMfaCode,
   verifyAdminMfaCode: async () => ({ ok: true }),
 }));
 
@@ -28,9 +31,10 @@ vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
     auth: {
       getSession: async () => ({ data: { session: mockState.session } }),
-      onAuthStateChange: () => ({
-        data: { subscription: { unsubscribe: () => {} } },
-      }),
+      onAuthStateChange: (cb: (event: string, session: unknown) => void) => {
+        mockState.authCallback = cb;
+        return { data: { subscription: { unsubscribe: () => {} } } };
+      },
       signInWithPassword: async () => ({ error: null }),
       signOut: async () => ({ error: null }),
       updateUser: async () => ({ data: { user: null }, error: null }),
@@ -121,6 +125,11 @@ beforeEach(() => {
   mockState.roles = { data: [], error: null };
   mockState.application = null;
   mockState.adminMfaVerified = false;
+  mockState.authCallback = null;
+  mockState.requestAdminMfaCode.mockClear();
+  localStorage.clear();
+  // input-otp probes the DOM on a timer; jsdom lacks this API.
+  if (!document.elementFromPoint) document.elementFromPoint = () => null;
 });
 
 describe("resolvePostAuthDestination", () => {
@@ -202,6 +211,36 @@ describe("auth routing", () => {
     expect(
       await screen.findByRole("heading", { name: /verificá tu identidad/i }),
     ).toBeInTheDocument();
+  });
+
+  it("admin MFA: returning to the app (token refresh / reload) does not email a new code", async () => {
+    mockState.session = makeSession();
+    mockState.profile = makeProfile();
+    mockState.roles = { data: [{ role: "admin" }], error: null };
+
+    const first = renderAt("/login");
+    expect(
+      await screen.findByRole("heading", { name: /verificá tu identidad/i }),
+    ).toBeInTheDocument();
+    await vi.waitFor(() => expect(mockState.requestAdminMfaCode).toHaveBeenCalledTimes(1));
+
+    // The PWA comes back from the mail app: supabase refreshes the token / re-emits SIGNED_IN.
+    await act(async () => {
+      mockState.authCallback?.("TOKEN_REFRESHED", mockState.session);
+      mockState.authCallback?.("SIGNED_IN", mockState.session);
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    expect(screen.getByRole("heading", { name: /verificá tu identidad/i })).toBeInTheDocument();
+
+    // The OS reloaded the backgrounded PWA: the step mounts again.
+    first.unmount();
+    renderAt("/login");
+    expect(
+      await screen.findByRole("heading", { name: /verificá tu identidad/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText(/código de seguridad/i)).toBeInTheDocument();
+
+    expect(mockState.requestAdminMfaCode).toHaveBeenCalledTimes(1);
   });
 
   it("authenticated admin with MFA opens /login: redirects to /admin", async () => {

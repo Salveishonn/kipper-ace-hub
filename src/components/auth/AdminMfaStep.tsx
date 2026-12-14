@@ -3,6 +3,12 @@ import { Loader2, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp";
 import { Button } from "@/components/ui/button";
+import {
+  ADMIN_MFA_RESEND_COOLDOWN_MS,
+  clearAdminMfaSent,
+  getAdminMfaSentAgo,
+  markAdminMfaSent,
+} from "@/lib/adminMfa";
 
 type AdminMfaStepProps = {
   email: string;
@@ -12,17 +18,26 @@ type AdminMfaStepProps = {
 };
 
 export function AdminMfaStep({ email, onRequestCode, onVerify, onSignOut }: AdminMfaStepProps) {
+  // A code still valid for this email (sent before leaving to the mail app,
+  // or before the PWA was reloaded) is reused instead of requesting a new one.
+  const [initialSentAgo] = useState(() => getAdminMfaSentAgo(email));
   const [code, setCode] = useState("");
-  const [sending, setSending] = useState(true);
+  const [sending, setSending] = useState(initialSentAgo === null);
   const [verifying, setVerifying] = useState(false);
-  const [cooldown, setCooldown] = useState(0);
-  const [sent, setSent] = useState(false);
+  const [cooldown, setCooldown] = useState(() =>
+    initialSentAgo === null
+      ? 0
+      : Math.max(0, Math.ceil((ADMIN_MFA_RESEND_COOLDOWN_MS - initialSentAgo) / 1000)),
+  );
+  const [sent, setSent] = useState(initialSentAgo !== null);
 
   useEffect(() => {
+    if (initialSentAgo !== null) return;
     let cancelled = false;
     const send = async () => {
       setSending(true);
       const result = await onRequestCode();
+      if (result.ok) markAdminMfaSent(email);
       if (cancelled) return;
       setSending(false);
       if (result.ok) {
@@ -59,11 +74,13 @@ export function AdminMfaStep({ email, onRequestCode, onVerify, onSignOut }: Admi
     if (value.length !== 6 || verifying) return;
     setVerifying(true);
     const result = await onVerify(value);
-    if (!result.ok) {
-      toast.error("Código inválido", { description: result.error });
-      setCode("");
-      setVerifying(false);
+    if (result.ok) {
+      clearAdminMfaSent();
+      return;
     }
+    toast.error("Código inválido", { description: result.error });
+    setCode("");
+    setVerifying(false);
   };
 
   const handleResend = async () => {
@@ -72,6 +89,7 @@ export function AdminMfaStep({ email, onRequestCode, onVerify, onSignOut }: Admi
     const result = await onRequestCode();
     setSending(false);
     if (result.ok) {
+      markAdminMfaSent(email);
       setSent(true);
       setCooldown(60);
       toast.success("Código reenviado");
