@@ -1,8 +1,8 @@
-import { useState, useEffect, createContext, useContext, ReactNode } from 'react';
+import { useState, useEffect, useRef, createContext, useContext, ReactNode } from 'react';
 import { User, Session } from '@supabase/supabase-js';
 import { supabase } from '@/integrations/supabase/client';
 import { resolvePostAuthDestination } from '@/lib/authRouting';
-import { requestAdminMfaCode, verifyAdminMfaCode } from '@/lib/adminMfa';
+import { clearAdminMfaSent, requestAdminMfaCode, verifyAdminMfaCode } from '@/lib/adminMfa';
 
 type AppRole = 'admin' | 'productor';
 
@@ -84,6 +84,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [rolesLoaded, setRolesLoaded] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [adminMfaVerified, setAdminMfaVerified] = useState(false);
+  /** User whose profile/roles are currently loaded (avoids reloading on token refresh / app resume). */
+  const loadedUserIdRef = useRef<string | null>(null);
 
   /** Throws on query errors; a missing profile resolves to null (it must not block the UI). */
   const fetchProfile = async (userId: string): Promise<Profile | null> => {
@@ -138,9 +140,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    * Guaranteed to finish: RLS errors, missing rows, network failures and
    * timeouts all land in catch/finally, so `rolesLoaded`/`loading` always resolve.
    */
-  const loadUserData = async (userId: string) => {
-    setRolesLoaded(false);
-    setAuthError(null);
+  const loadUserData = async (userId: string, opts: { silent?: boolean } = {}) => {
+    // A silent reload (same user, e.g. returning to the PWA) must not flip
+    // rolesLoaded: that unmounts the admin MFA step and re-sends the code.
+    if (!opts.silent) {
+      setRolesLoaded(false);
+      setAuthError(null);
+    }
     try {
       const [profileData, rolesData, applicationData] = await withTimeout(
         Promise.all([fetchProfile(userId), fetchRoles(userId), fetchProducerApplication()]),
@@ -150,6 +156,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setProfile(profileData);
       setRoles(rolesData);
       setProducerApplication(applicationData);
+      loadedUserIdRef.current = userId;
 
       if (rolesData.includes('admin')) {
         const { data: mfaOk, error: mfaErr } = await supabase.rpc('admin_mfa_is_verified');
@@ -164,6 +171,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     } catch (error) {
       console.error('Error loading user data:', error);
+      // Keep the already-loaded state on a failed background refresh.
+      if (opts.silent) return;
+      loadedUserIdRef.current = null;
       setProfile(null);
       setRoles([]);
       setProducerApplication(null);
@@ -178,6 +188,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   /** Anonymous / signed-out resting state: nothing pending, nothing loaded. */
   const applySignedOutState = () => {
+    loadedUserIdRef.current = null;
+    clearAdminMfaSent();
     setUser(null);
     setSession(null);
     setProfile(null);
@@ -266,12 +278,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
 
         const userId = newSession.user.id;
+        const sameUser = loadedUserIdRef.current === userId;
+        // Token refreshes (e.g. when the PWA comes back from the background)
+        // change nothing about who the user is: keep profile/roles as they are.
+        if (event === 'TOKEN_REFRESHED' && sameUser) return;
         // IMPORTANT: never await Supabase queries inside this callback.
         // supabase-js holds its auth lock while dispatching auth events, and
         // .from() queries call getSession() internally — awaiting them here
         // deadlocks and leaves the app on a spinner forever.
         setTimeout(() => {
-          if (mounted) void loadUserData(userId);
+          if (mounted) void loadUserData(userId, { silent: sameUser });
         }, 0);
       }
     );
