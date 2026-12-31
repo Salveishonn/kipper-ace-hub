@@ -244,7 +244,7 @@ export function useDeleteSupportTicket() {
       const { data, error } = await supabase.from("support_tickets").delete().eq("id", id).select("id");
       if (error) throw error;
       if (!data?.length) {
-        throw new Error("No se pudo eliminar. Verificá tu código de seguridad de admin.");
+        throw new Error("No se pudo eliminar. Volvé a ingresar con tu app de autenticación.");
       }
 
       const paths = (files ?? [])

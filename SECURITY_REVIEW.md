@@ -14,9 +14,9 @@ deployed and no production data was changed. Production was only **read** for sc
 |---|---|---|
 | Frontend | React 18 + Vite SPA on Vercel (`vercel.json` headers/CSP) | Public; uses the Supabase publishable (anon) key. UI route guards are convenience only. |
 | Data/API | Supabase Postgres via PostgREST + Realtime, RLS on every `public` table | **The real authorization boundary.** Roles: `anon`, `authenticated`, `service_role`. |
-| App roles | `user_roles` (`admin`, `productor`, `cliente`), `profiles.account_status` (`pending/active/suspended`) | Admin “MFA” = 6-digit email code → `admin_mfa_verifications(user_id, session_id)`; `is_admin_session()` checks it, `is_admin()` does not. |
+| App roles | `user_roles` (`admin`, `productor`, `cliente`), `profiles.account_status` (`pending/active/suspended`) | Admin MFA = authenticator app (Supabase TOTP, `aal2`) since `20261231120000_admin_totp_mfa.sql`; before, a 6-digit email code. `admin_mfa_is_verified()` enforces it; `is_admin_session()` checks it, `is_admin()` does not. |
 | Storage | 7 private buckets (avatars, design-resources, pas-resources, academy-files, consulta-attachments, payment-proofs, quote-uploads) with size/MIME limits | Policies on `storage.objects` by bucket + folder. |
-| Edge Functions (Deno) | `register-pas-application` (public), `process-support-notifications` (public), `google-reviews` (public read / cron or admin refresh), `admin-mfa`, `approve/create/delete/invite-pas-producer`, `fedpat-sync` (admin) | Hold the service-role key; must authorize callers themselves. |
+| Edge Functions (Deno) | `register-pas-application` (public), `process-support-notifications` (public), `google-reviews` (public read / cron or admin refresh), `approve/create/delete/invite-pas-producer`, `fedpat-sync` (admin) | Hold the service-role key; must authorize callers themselves. |
 | Async | `notification_outbox` → pg_net → `process-support-notifications` → Resend; pg_cron retry every 5 min | Triggers are `SECURITY DEFINER`. |
 | Integrations | Resend (email), Google Places, Federación Patronal (OAuth, tokens in `integration_tokens`), Botmaker webchat, GA | Secrets in Supabase function env, not in Vite. |
 
@@ -142,7 +142,7 @@ A scanner's clean output is not proof of security; the DB tests cover the paths 
 | V3 Web Frontend Security | **Failed (open)** | CSP has `script-src 'unsafe-inline'`; HSTS lacks `preload` (optional). |
 | V4 API & Web Service | Verified (partial) | CORS SR-12; no CSRF exposure (bearer tokens). |
 | V5 File Handling | Verified | Private buckets, size/MIME limits, folder-scoped policies, signed URLs. |
-| V6 Authentication | **Partially failed** | Fixed SR-02/11; open: leaked-password protection off, email-OTP MFA (not phishing-resistant), password policy min 8 (ASVS recommends ≥ 15 or breach check). |
+| V6 Authentication | **Partially failed** | Fixed SR-02/11; open: leaked-password protection off, TOTP MFA (not phishing-resistant), password policy min 8 (ASVS recommends ≥ 15 or breach check). |
 | V7 Session Management | Unverified | Supabase Auth JWT expiry/refresh rotation/inactivity settings are dashboard-only. MFA bound to `session_id`, 12 h. |
 | V8 Authorization | Verified after fix | SR-01/02/03/04/07 with behavioral tests. |
 | V9 Self-contained Tokens | Verified (platform) | `getUser()` server-side validation in Edge Functions. |
@@ -164,7 +164,7 @@ A scanner's clean output is not proof of security; the DB tests cover the paths 
 6. **Remove `.cursor/skills/` third-party catalogs from the repo** (untrusted agent instructions; contain example key strings). Not removed here: unrelated to app runtime and possibly in use.
 7. **Optional SR-13 hardening:** require a shared secret header from pg_net (Vault secret) and route client kicks through an authenticated path.
 8. **Audit-log admin actions** (approve, delete, grant/revoke admin, status changes) from the Edge Functions/RPCs.
-9. **Stronger admin MFA:** Supabase TOTP/WebAuthn (AAL2) instead of email codes.
+9. **Stronger admin MFA:** TOTP (AAL2) done in `20261231120000_admin_totp_mfa.sql`; WebAuthn would add phishing resistance.
 10. **Legacy CRM tables** (`policies`, `claims`, `installments`, `leads`, `quote_requests`, `tasks`, `payment_proofs`; all empty): drop the remaining producer/client UPDATE policies or the tables if the CRM is retired.
 11. Add CI (GitHub Actions) running `npm test` so the DB tests guard future migrations.
 12. Pre-existing: fix CRLF-sensitive test, tsc/eslint errors.

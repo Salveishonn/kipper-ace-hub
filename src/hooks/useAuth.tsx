@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, createContext, useContext, ReactNode } fro
 import { User, Session } from '@supabase/supabase-js';
 import { supabase } from '@/integrations/supabase/client';
 import { resolvePostAuthDestination } from '@/lib/authRouting';
-import { clearAdminMfaSent, requestAdminMfaCode, verifyAdminMfaCode } from '@/lib/adminMfa';
+import { verifyAdminMfaCode, type AdminMfaResult } from '@/lib/adminMfa';
 
 type AppRole = 'admin' | 'productor';
 
@@ -52,8 +52,7 @@ interface AuthContextType {
   refreshProfile: () => Promise<void>;
   getDefaultDashboard: () => string;
   adminMfaVerified: boolean;
-  requestAdminMfa: () => Promise<{ ok: boolean; email?: string; error?: string; retryAfterSeconds?: number }>;
-  verifyAdminMfa: (code: string) => Promise<{ ok: boolean; error?: string }>;
+  verifyAdminMfa: (factorId: string, code: string) => Promise<AdminMfaResult>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -142,7 +141,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    */
   const loadUserData = async (userId: string, opts: { silent?: boolean } = {}) => {
     // A silent reload (same user, e.g. returning to the PWA) must not flip
-    // rolesLoaded: that unmounts the admin MFA step and re-sends the code.
+    // rolesLoaded: that unmounts the admin MFA step and loses the QR/code on screen.
     if (!opts.silent) {
       setRolesLoaded(false);
       setAuthError(null);
@@ -189,7 +188,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   /** Anonymous / signed-out resting state: nothing pending, nothing loaded. */
   const applySignedOutState = () => {
     loadedUserIdRef.current = null;
-    clearAdminMfaSent();
     setUser(null);
     setSession(null);
     setProfile(null);
@@ -333,15 +331,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     applySignedOutState();
   };
 
-  const requestAdminMfa = async () => {
-    return requestAdminMfaCode();
-  };
-
-  const verifyAdminMfa = async (code: string) => {
-    const result = await verifyAdminMfaCode(code);
-    if (result.ok) {
-      setAdminMfaVerified(true);
+  const verifyAdminMfa = async (factorId: string, code: string): Promise<AdminMfaResult> => {
+    const result = await verifyAdminMfaCode(factorId, code);
+    if (!result.ok) return result;
+    // The database decides; the UI only follows it.
+    const { data: mfaOk } = await supabase.rpc('admin_mfa_is_verified');
+    if (mfaOk !== true) {
+      return { ok: false, error: 'No pudimos habilitar el acceso. Probá de nuevo en un momento.' };
     }
+    setAdminMfaVerified(true);
     return result;
   };
 
@@ -379,7 +377,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       refreshProfile,
       getDefaultDashboard,
       adminMfaVerified,
-      requestAdminMfa,
       verifyAdminMfa,
     }}>
       {children}

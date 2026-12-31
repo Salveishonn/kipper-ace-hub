@@ -22,6 +22,12 @@ create table auth.users (
   email_confirmed_at timestamptz,
   created_at timestamptz default now()
 );
+create type auth.factor_status as enum ('unverified', 'verified');
+create table auth.mfa_factors (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  status auth.factor_status not null
+);
 create function auth.jwt() returns jsonb language sql stable as $$
   select coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb
 $$;
@@ -99,7 +105,20 @@ export async function createMigratedDb(opts: { before?: string } = {}): Promise<
 export type Actor =
   | { role: "anon" }
   | { role: "service_role" }
-  | { role: "authenticated"; userId: string; sessionId?: string };
+  | { role: "authenticated"; userId: string; sessionId?: string; claims?: Record<string, unknown> };
+
+/** Sessions that passed the second factor: Supabase Auth signs this into their JWT. */
+const mfaSessions = new WeakMap<PGlite, Set<string>>();
+
+export function totpClaims(ageSeconds = 0) {
+  return {
+    aal: "aal2",
+    amr: [
+      { method: "totp", timestamp: Math.floor(Date.now() / 1000) - ageSeconds },
+      { method: "password", timestamp: Math.floor(Date.now() / 1000) - ageSeconds },
+    ],
+  };
+}
 
 /**
  * Runs one statement as a PostgREST request would: inside its own transaction, with the
@@ -113,7 +132,7 @@ export async function runAs<T = Record<string, unknown>>(
 ): Promise<{ rows: T[]; error: string | null }> {
   const claims =
     actor.role === "authenticated"
-      ? { sub: actor.userId, role: "authenticated", session_id: actor.sessionId ?? `s-${actor.userId}` }
+      ? authenticatedClaims(db, actor)
       : { role: actor.role };
   try {
     const rows = await db.transaction(async (tx) => {
@@ -126,6 +145,18 @@ export async function runAs<T = Record<string, unknown>>(
   } catch (e) {
     return { rows: [], error: e instanceof Error ? e.message : String(e) };
   }
+}
+
+function authenticatedClaims(db: PGlite, actor: Extract<Actor, { role: "authenticated" }>) {
+  const sessionId = actor.sessionId ?? `s-${actor.userId}`;
+  const passedMfa = mfaSessions.get(db)?.has(`${actor.userId}:${sessionId}`);
+  return {
+    sub: actor.userId,
+    role: "authenticated",
+    session_id: sessionId,
+    ...(passedMfa ? totpClaims() : { aal: "aal1", amr: [{ method: "password", timestamp: 0 }] }),
+    ...actor.claims,
+  };
 }
 
 export async function createUser(
@@ -154,12 +185,13 @@ export async function createUser(
   return id;
 }
 
-/** What the admin-mfa Edge Function records after a correct emailed code. */
+/** The user enrolled an authenticator app and this session entered a correct code. */
 export async function verifyAdminMfa(db: PGlite, userId: string, sessionId = `s-${userId}`) {
   await db.query(
-    `insert into public.admin_mfa_verifications (user_id, session_id, expires_at)
-     values ($1, $2, now() + interval '1 hour')
-     on conflict (user_id, session_id) do update set expires_at = excluded.expires_at`,
-    [userId, sessionId],
+    `insert into auth.mfa_factors (user_id, status)
+     select $1, 'verified' where not exists (select 1 from auth.mfa_factors where user_id = $1)`,
+    [userId],
   );
+  const sessions = mfaSessions.get(db) ?? new Set<string>();
+  mfaSessions.set(db, sessions.add(`${userId}:${sessionId}`));
 }

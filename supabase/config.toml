@@ -21,8 +21,5 @@ verify_jwt = true
 [functions.google-reviews]
 verify_jwt = false
 
-[functions.admin-mfa]
-verify_jwt = true
-
 [functions.process-support-notifications]
 verify_jwt = false
