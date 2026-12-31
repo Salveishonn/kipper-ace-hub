@@ -9,7 +9,7 @@
 --
 -- Deploy together with the frontend that enrolls the app: from here on emailed codes are ignored.
 -- Lost phone: delete that user's factor in Supabase > Authentication > Users; they enroll again.
--- Rollback: docs/security/rollback_20261231120000_admin_totp_mfa.sql. For that reason the
+-- Rollback: docs/security/rollback_20261231093338_admin_totp_mfa.sql. For that reason the
 -- admin_mfa_challenges / admin_mfa_verifications tables are kept (no longer read).
 
 CREATE OR REPLACE FUNCTION public.admin_mfa_is_verified()

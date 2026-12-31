@@ -1,4 +1,4 @@
--- Rollback of 20261231120000_admin_totp_mfa.sql: back to codes sent by email.
+-- Rollback of 20261231093338_admin_totp_mfa.sql: back to codes sent by email.
 -- Also redeploy the previous frontend and the admin-mfa Edge Function (git history).
 
 CREATE OR REPLACE FUNCTION public.admin_mfa_is_verified()
