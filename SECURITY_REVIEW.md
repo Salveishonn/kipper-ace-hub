@@ -14,7 +14,7 @@ deployed and no production data was changed. Production was only **read** for sc
 |---|---|---|
 | Frontend | React 18 + Vite SPA on Vercel (`vercel.json` headers/CSP) | Public; uses the Supabase publishable (anon) key. UI route guards are convenience only. |
 | Data/API | Supabase Postgres via PostgREST + Realtime, RLS on every `public` table | **The real authorization boundary.** Roles: `anon`, `authenticated`, `service_role`. |
-| App roles | `user_roles` (`admin`, `productor`, `cliente`), `profiles.account_status` (`pending/active/suspended`) | Admin MFA = authenticator app (Supabase TOTP, `aal2`) since `20261231120000_admin_totp_mfa.sql`; before, a 6-digit email code. `admin_mfa_is_verified()` enforces it; `is_admin_session()` checks it, `is_admin()` does not. |
+| App roles | `user_roles` (`admin`, `productor`, `cliente`), `profiles.account_status` (`pending/active/suspended`) | Admin MFA = authenticator app (Supabase TOTP, `aal2`) since `20261231093338_admin_totp_mfa.sql`; before, a 6-digit email code. `admin_mfa_is_verified()` enforces it; `is_admin_session()` checks it, `is_admin()` does not. |
 | Storage | 7 private buckets (avatars, design-resources, pas-resources, academy-files, consulta-attachments, payment-proofs, quote-uploads) with size/MIME limits | Policies on `storage.objects` by bucket + folder. |
 | Edge Functions (Deno) | `register-pas-application` (public), `process-support-notifications` (public), `google-reviews` (public read / cron or admin refresh), `approve/create/delete/invite-pas-producer`, `fedpat-sync` (admin) | Hold the service-role key; must authorize callers themselves. |
 | Async | `notification_outbox` → pg_net → `process-support-notifications` → Resend; pg_cron retry every 5 min | Triggers are `SECURITY DEFINER`. |
@@ -164,7 +164,7 @@ A scanner's clean output is not proof of security; the DB tests cover the paths 
 6. **Remove `.cursor/skills/` third-party catalogs from the repo** (untrusted agent instructions; contain example key strings). Not removed here: unrelated to app runtime and possibly in use.
 7. **Optional SR-13 hardening:** require a shared secret header from pg_net (Vault secret) and route client kicks through an authenticated path.
 8. **Audit-log admin actions** (approve, delete, grant/revoke admin, status changes) from the Edge Functions/RPCs.
-9. **Stronger admin MFA:** TOTP (AAL2) done in `20261231120000_admin_totp_mfa.sql`; WebAuthn would add phishing resistance.
+9. **Stronger admin MFA:** TOTP (AAL2) done in `20261231093338_admin_totp_mfa.sql`; WebAuthn would add phishing resistance.
 10. **Legacy CRM tables** (`policies`, `claims`, `installments`, `leads`, `quote_requests`, `tasks`, `payment_proofs`; all empty): drop the remaining producer/client UPDATE policies or the tables if the CRM is retired.
 11. Add CI (GitHub Actions) running `npm test` so the DB tests guard future migrations.
 12. Pre-existing: fix CRLF-sensitive test, tsc/eslint errors.
