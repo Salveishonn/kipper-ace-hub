@@ -28,7 +28,6 @@ const LoginPage = () => {
     isRejectedApplicant,
     isAdmin,
     adminMfaVerified,
-    requestAdminMfa,
     verifyAdminMfa,
     signOut,
   } = useAuth();
@@ -126,8 +125,6 @@ const LoginPage = () => {
 
           {needsAdminMfa ? (
             <AdminMfaStep
-              email={user.email ?? email}
-              onRequestCode={requestAdminMfa}
               onVerify={verifyAdminMfa}
               onSignOut={signOut}
             />
@@ -282,7 +279,7 @@ const LoginPage = () => {
             </li>
             <li className="flex items-start gap-3">
               <span className="w-6 h-6 rounded-full bg-primary-foreground/20 flex items-center justify-center text-sm font-bold flex-shrink-0">2</span>
-              <span>Equipo Kipper: administración con código de seguridad</span>
+              <span>Equipo Kipper: administración con verificación en dos pasos</span>
             </li>
             <li className="flex items-start gap-3">
               <span className="w-6 h-6 rounded-full bg-primary-foreground/20 flex items-center justify-center text-sm font-bold flex-shrink-0">3</span>

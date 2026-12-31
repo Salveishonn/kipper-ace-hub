@@ -65,7 +65,7 @@ const AdminAvisos = () => {
       if (error) {
         throw new Error(
           error.message.includes("FORBIDDEN")
-            ? "Necesitás verificar tu código de seguridad de admin para enviar avisos."
+            ? "Necesitás volver a ingresar con tu app de autenticación para enviar avisos."
             : "No se pudo enviar el aviso",
         );
       }

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Routes, Route } from "react-router-dom";
 import { AuthProvider } from "@/hooks/useAuth";
 import LoginPage from "@/pages/Login";
@@ -17,20 +17,43 @@ const mockState = vi.hoisted(() => ({
   roles: { data: [] as Array<{ role: string }> | null, error: null as { message: string } | null },
   application: null as Record<string, unknown> | null,
   adminMfaVerified: false,
+  authCallback: null as ((event: string, session: unknown) => void) | null,
 }));
 
-vi.mock("@/lib/adminMfa", () => ({
-  requestAdminMfaCode: async () => ({ ok: true, email: "test@example.com" }),
-  verifyAdminMfaCode: async () => ({ ok: true }),
-}));
+/** Supabase Auth MFA API. */
+const mfa = vi.hoisted(() => {
+  const state = {
+    factors: [] as Array<{ id: string; factor_type: string; status: string }>,
+    listError: null as { message: string } | null,
+    listFactors: async () =>
+      state.listError
+        ? { data: null, error: state.listError }
+        : { data: { all: state.factors }, error: null },
+    unenroll: async () => ({ error: null }),
+    enroll: vi.fn(async () => {
+      state.factors = [{ id: "new-factor", factor_type: "totp", status: "unverified" }];
+      return {
+        data: {
+          id: "new-factor",
+          totp: { qr_code: "data:image/svg+xml;utf-8,qr", secret: "SECRET", uri: "otpauth://totp/x" },
+        },
+        error: null,
+      };
+    }),
+    challengeAndVerify: vi.fn(async (): Promise<{ error: { code: string } | null }> => ({ error: null })),
+  };
+  return state;
+});
 
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
     auth: {
+      mfa,
       getSession: async () => ({ data: { session: mockState.session } }),
-      onAuthStateChange: () => ({
-        data: { subscription: { unsubscribe: () => {} } },
-      }),
+      onAuthStateChange: (cb: (event: string, session: unknown) => void) => {
+        mockState.authCallback = cb;
+        return { data: { subscription: { unsubscribe: () => {} } } };
+      },
       signInWithPassword: async () => ({ error: null }),
       signOut: async () => ({ error: null }),
       updateUser: async () => ({ data: { user: null }, error: null }),
@@ -121,6 +144,14 @@ beforeEach(() => {
   mockState.roles = { data: [], error: null };
   mockState.application = null;
   mockState.adminMfaVerified = false;
+  mockState.authCallback = null;
+  mfa.factors = [];
+  mfa.listError = null;
+  mfa.enroll.mockClear();
+  mfa.challengeAndVerify.mockClear();
+  localStorage.clear();
+  // input-otp probes the DOM on a timer; jsdom lacks this API.
+  if (!document.elementFromPoint) document.elementFromPoint = () => null;
 });
 
 describe("resolvePostAuthDestination", () => {
@@ -134,7 +165,7 @@ describe("resolvePostAuthDestination", () => {
     ).toBe("/productor/solicitud-pendiente");
   });
 
-  it("routes admin without MFA to login for the email code", () => {
+  it("routes admin without MFA to login for the second factor", () => {
     expect(
       resolvePostAuthDestination({
         user: { id: "1" } as never,
@@ -191,7 +222,7 @@ describe("auth routing", () => {
     expect(screen.getByPlaceholderText("tu@email.com")).toBeInTheDocument();
   });
 
-  it("authenticated admin without MFA stays on login for the email code", async () => {
+  it("authenticated admin without MFA stays on login for the second factor", async () => {
     mockState.session = makeSession();
     mockState.profile = makeProfile();
     mockState.roles = { data: [{ role: "admin" }], error: null };
@@ -202,6 +233,77 @@ describe("auth routing", () => {
     expect(
       await screen.findByRole("heading", { name: /verificá tu identidad/i }),
     ).toBeInTheDocument();
+  });
+
+  describe("admin authenticator app", () => {
+    beforeEach(() => {
+      mockState.session = makeSession();
+      mockState.profile = makeProfile();
+      mockState.roles = { data: [{ role: "admin" }], error: null };
+    });
+
+    const typeCode = (code: string) =>
+      fireEvent.change(screen.getByLabelText(/código de seguridad/i), { target: { value: code } });
+
+    it("first time: shows the QR, and a correct code opens /admin", async () => {
+      renderAt("/login");
+      fireEvent.click(await screen.findByRole("button", { name: /configurar ahora/i }));
+      expect(await screen.findByAltText(/código qr/i)).toHaveAttribute("src", "data:image/svg+xml;utf-8,qr");
+      expect(screen.getByText("SECRET")).toBeInTheDocument();
+
+      mfa.challengeAndVerify.mockImplementationOnce(async () => {
+        mockState.adminMfaVerified = true;
+        return { error: null };
+      });
+      typeCode("123456");
+      expect(await screen.findByText("ADMIN_DASHBOARD")).toBeInTheDocument();
+      expect(mfa.challengeAndVerify).toHaveBeenCalledWith({ factorId: "new-factor", code: "123456" });
+    });
+
+    it("already set up: asks for the code, never offers setup, and explains a wrong code", async () => {
+      mfa.factors = [{ id: "f1", factor_type: "totp", status: "verified" }];
+      mfa.challengeAndVerify.mockResolvedValueOnce({ error: { code: "mfa_verification_failed" } });
+      renderAt("/login");
+      await screen.findByLabelText(/código de seguridad/i);
+      expect(screen.queryByRole("button", { name: /configurar|qr nuevo/i })).toBeNull();
+      typeCode("000000");
+      expect(await screen.findByRole("alert")).toHaveTextContent(/no es correcto/i);
+      expect(screen.queryByText("ADMIN_DASHBOARD")).toBeNull();
+    });
+
+    it("stays out when the database does not accept the session", async () => {
+      mfa.factors = [{ id: "f1", factor_type: "totp", status: "verified" }];
+      renderAt("/login");
+      await screen.findByLabelText(/código de seguridad/i);
+      typeCode("123456");
+      expect(await screen.findByRole("alert")).toHaveTextContent(/no pudimos habilitar/i);
+      expect(screen.queryByText("ADMIN_DASHBOARD")).toBeNull();
+    });
+
+    it("does not offer setup when the factors cannot be read", async () => {
+      mfa.listError = { message: "network" };
+      renderAt("/login");
+      expect(await screen.findByRole("button", { name: /reintentar/i })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /configurar/i })).toBeNull();
+    });
+
+    it("keeps the QR when coming back from the authenticator app, and resumes after a reload", async () => {
+      const first = renderAt("/login");
+      fireEvent.click(await screen.findByRole("button", { name: /configurar ahora/i }));
+      await screen.findByAltText(/código qr/i);
+
+      await act(async () => {
+        mockState.authCallback?.("TOKEN_REFRESHED", mockState.session);
+        mockState.authCallback?.("SIGNED_IN", mockState.session);
+        await new Promise((r) => setTimeout(r, 10));
+      });
+      expect(screen.getByAltText(/código qr/i)).toBeInTheDocument();
+
+      first.unmount();
+      renderAt("/login");
+      expect(await screen.findByText(/ya empezaste la configuración/i)).toBeInTheDocument();
+      expect(mfa.enroll).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("authenticated admin with MFA opens /login: redirects to /admin", async () => {

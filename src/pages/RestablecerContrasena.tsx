@@ -10,6 +10,7 @@ import {
   PASSWORD_REQUIREMENTS,
 } from "@/lib/passwordPolicy";
 import { getAuthHashError } from "@/lib/inviteSession";
+import { getPendingSecondFactor, verifyAdminMfaCode } from "@/lib/adminMfa";
 
 const RestablecerContrasenaPage = () => {
   const navigate = useNavigate();
@@ -19,6 +20,9 @@ const RestablecerContrasenaPage = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [ready, setReady] = useState(false);
   const [invalid, setInvalid] = useState(false);
+  /** Set for admins with an authenticator app: Supabase asks for it to change the password. */
+  const [mfaFactorId, setMfaFactorId] = useState<string | null>(null);
+  const [mfaCode, setMfaCode] = useState("");
 
   useEffect(() => {
     let mounted = true;
@@ -83,6 +87,19 @@ const RestablecerContrasenaPage = () => {
     };
   }, []);
 
+  useEffect(() => {
+    if (!ready) return;
+    let mounted = true;
+    getPendingSecondFactor()
+      .then((id) => {
+        if (mounted) setMfaFactorId(id);
+      })
+      .catch((e) => console.warn("second factor lookup:", e));
+    return () => {
+      mounted = false;
+    };
+  }, [ready]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isPasswordValid(password)) {
@@ -95,6 +112,16 @@ const RestablecerContrasenaPage = () => {
     }
 
     setIsLoading(true);
+    if (mfaFactorId) {
+      const mfa = await verifyAdminMfaCode(mfaFactorId, mfaCode);
+      setMfaCode("");
+      if (!mfa.ok) {
+        setIsLoading(false);
+        toast.error("No se pudo verificar el código", { description: mfa.error });
+        return;
+      }
+      setMfaFactorId(null);
+    }
     const { error } = await supabase.auth.updateUser({ password });
     setIsLoading(false);
 
@@ -191,9 +218,30 @@ const RestablecerContrasenaPage = () => {
               <p className="text-xs text-destructive mt-1">Las contraseñas no coinciden</p>
             )}
           </div>
+          {mfaFactorId && (
+            <div>
+              <label htmlFor="mfa-code" className="block text-sm font-medium mb-2">
+                Código de tu app de autenticación
+              </label>
+              <input
+                id="mfa-code"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                value={mfaCode}
+                onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                className="input-kipper"
+                required
+              />
+            </div>
+          )}
           <button
             type="submit"
-            disabled={isLoading || !isPasswordValid(password) || !passwordsMatch(password, confirmPassword)}
+            disabled={
+              isLoading ||
+              !isPasswordValid(password) ||
+              !passwordsMatch(password, confirmPassword) ||
+              (!!mfaFactorId && mfaCode.length !== 6)
+            }
             className="btn-hero w-full flex items-center justify-center gap-2"
           >
             {isLoading ? <Loader2 className="animate-spin" size={18} /> : "Guardar contraseña"}
